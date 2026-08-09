@@ -1,0 +1,30 @@
+/* Shared design tokens — ZH Tax Assistant
+   Direction: Swiss administrative / ledger. Ink on paper, hairline rules,
+   one red used the way an official uses a rubber stamp: sparingly, and only
+   to mark what needs your attention or your approval. */
+
+:root {
+  color-scheme: light;
+
+  /* surfaces */
+  --paper: #fbfaf6;
+  --paper-dim: #f2f0e8;
+  --paper-red: rgba(216, 35, 42, 0.07);
+
+  /* ink */
+  --ink: #16160f;
+  --steel: #5c6058;
+  --line: #dad6c9;
+
+  /* the one accent */
+  --red: #d8232a;
+  --red-ink: #a51c22;
+
+  /* status, used narrowly */
+  --confirm: #2b6e42;
+
+  --font-display: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  --radius: 0px;
+}

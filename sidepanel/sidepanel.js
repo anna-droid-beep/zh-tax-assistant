@@ -161,7 +161,7 @@ function askForDocType() {
     e.target.value = "";
     if (!file) return;
     lock();
-    appendBubble("user", `<div class="bubble">📎 ${escapeHtml(file.name)}</div>`);
+    appendBubble("user", `<div class="bubble"><span class="file-tag">FILE</span>${escapeHtml(file.name)}</div>`);
     handleChatUpload(dt, file);
   });
   bubble.querySelector(".skip-btn").addEventListener("click", () => {
@@ -197,7 +197,7 @@ async function handleChatUpload(dt, file) {
       e.target.value = "";
       if (!f) return;
       bubble.querySelector(".msg-actions")?.remove();
-      appendBubble("user", `<div class="bubble">📎 ${escapeHtml(f.name)}</div>`);
+      appendBubble("user", `<div class="bubble"><span class="file-tag">FILE</span>${escapeHtml(f.name)}</div>`);
       handleChatUpload(dt, f);
     });
     if (err instanceof MissingApiKeyError || err instanceof MissingConfigError) {
@@ -222,7 +222,7 @@ function promptNextAfterSuccess(dt) {
     e.target.value = "";
     if (!file) return;
     lock();
-    appendBubble("user", `<div class="bubble">📎 ${escapeHtml(file.name)}</div>`);
+    appendBubble("user", `<div class="bubble"><span class="file-tag">FILE</span>${escapeHtml(file.name)}</div>`);
     handleChatUpload(dt, file);
   });
   bubble.querySelector(".next-btn").addEventListener("click", () => {
@@ -585,10 +585,12 @@ function renderSuggestions(suggestions, tabId) {
     const input = div.querySelector("input");
     div.querySelector(".apply").addEventListener("click", async () => {
       await chrome.tabs.sendMessage(tabId, { type: MSG.FILL_FIELD, fieldId: s.fieldId, value: input.value });
+      input.setAttribute("readonly", "");
       div.classList.add("applied");
+      div.insertAdjacentHTML("beforeend", `<div class="stamp" aria-hidden="true">✓</div>`);
     });
     div.querySelector(".skip").addEventListener("click", () => {
-      div.classList.add("applied");
+      div.classList.add("applied", "skipped");
     });
     container.appendChild(div);
   }

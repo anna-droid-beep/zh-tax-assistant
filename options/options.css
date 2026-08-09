@@ -1,73 +1,132 @@
-:root {
-  color-scheme: light;
-  --blue: #0d5ba5;
-  --ink: #1a1a1a;
-  --muted: #5b6470;
-  --border: #d8dee5;
-  --bg: #f6f8fa;
-  --danger: #b3261e;
-}
+@import url("../styles/tokens.css");
 
 * { box-sizing: border-box; }
 
 body {
-  font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  background: var(--bg);
+  font-family: var(--font-display);
+  background: var(--paper);
   color: var(--ink);
   margin: 0;
-  padding: 32px;
+  padding: 0 0 60px;
 }
 
 main {
-  max-width: 640px;
+  max-width: 620px;
   margin: 0 auto;
+  padding: 0 28px;
 }
 
-h1 { font-size: 20px; margin-bottom: 24px; }
-h2 { font-size: 15px; margin: 0 0 8px; }
-
-.card {
-  background: #fff;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 20px 24px;
-  margin-bottom: 20px;
+header.letterhead {
+  border-bottom: 2px solid var(--ink);
+  padding: 34px 28px 16px;
+  margin-bottom: 32px;
+}
+header.letterhead .inner {
+  max-width: 620px;
+  margin: 0 auto;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
 }
 
-p { color: var(--muted); font-size: 13px; line-height: 1.5; }
-
-label { display: block; font-size: 12px; font-weight: 600; margin-bottom: 6px; }
-
-input[type="password"], input[type="text"], select {
-  width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
+h1 {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin: 0;
+}
+h1 .locality {
+  font-weight: 500;
+  font-style: italic;
+  text-transform: none;
+  letter-spacing: 0.02em;
+  color: var(--red);
   font-size: 13px;
-  margin-bottom: 12px;
-  font-family: inherit;
-  background: #fff;
 }
 
-.fieldHelp { font-size: 11px; margin-top: -6px; margin-bottom: 12px; }
+h2 {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--steel);
+  margin: 0 0 12px;
+}
+
+section.card {
+  border-top: 2px solid var(--ink);
+  border-bottom: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 4px 0 26px;
+  margin-bottom: 26px;
+}
+
+p { color: var(--steel); font-size: 12.5px; line-height: 1.6; margin: 0 0 14px; }
+p code { font-family: var(--font-mono); background: var(--paper-dim); padding: 1px 4px; font-size: 11.5px; }
+
+label {
+  display: block;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--steel);
+  margin-bottom: 7px;
+}
+
+input[type="password"],
+input[type="text"],
+select {
+  width: 100%;
+  padding: 9px 2px;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  font-size: 13px;
+  margin-bottom: 16px;
+  font-family: var(--font-mono);
+  background: transparent;
+  color: var(--ink);
+  transition: border-color 0.12s ease;
+}
+select { font-family: var(--font-display); padding: 9px 0; }
+input[type="password"]:focus,
+input[type="text"]:focus,
+select:focus {
+  outline: none;
+  border-bottom: 2px solid var(--red);
+  padding-bottom: 8px;
+}
+
+.fieldHelp { font-size: 11px; margin-top: -10px; margin-bottom: 16px; color: var(--steel); }
+.fieldHelp a { color: var(--red-ink); }
 .hidden { display: none !important; }
 
-.row { display: flex; align-items: center; gap: 10px; }
+.row { display: flex; align-items: center; gap: 12px; }
 
 button {
-  background: var(--blue);
-  color: #fff;
-  border: none;
-  border-radius: 6px;
-  padding: 8px 16px;
-  font-size: 13px;
+  background: var(--ink);
+  color: var(--paper);
+  border: 1px solid var(--ink);
+  border-radius: var(--radius);
+  padding: 9px 16px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
   cursor: pointer;
+  font-family: var(--font-display);
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
+button:hover { background: var(--red); border-color: var(--red); }
+button:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
 
 button.secondary {
-  background: #fff;
-  color: var(--danger);
-  border: 1px solid var(--border);
+  background: var(--paper);
+  color: var(--red-ink);
+  border: 1px solid var(--ink);
 }
+button.secondary:hover { background: var(--paper-red); border-color: var(--red); }
 
-#status, #profileStatus { font-size: 12px; color: var(--muted); }
+#status, #profileStatus { font-size: 11.5px; color: var(--steel); font-family: var(--font-mono); }
