@@ -31,14 +31,13 @@ than re-guessing when the app updates and something stops matching.
 | Abzüge | deductions | `/tax-assistant/deductions` | `tax-assistant/deductions` (e.g. `/deductions/provision`) | ✅ |
 | Wertschriften | securities | `/tax-assistant/securities` | `tax-assistant/securities` (e.g. `/securities/security-list`) | ✅ |
 | Vermögen | wealth | `/tax-assistant/assets` | `tax-assistant/assets` | ✅ |
-| Abschluss | closing | `/tax-assistant/completion` | **`tax-assistant/finish`** | ❌ **bug** |
+| Abschluss | closing | `/tax-assistant/finish` | `tax-assistant/finish` | ✅ (fixed) |
 
-**Bug found (out of scope for the field-grouping work, flagged for a
-separate pass):** `matchSection()` never matches the "Abschluss" page
-because the live route is `finish`, not `completion`. `currentSectionMeta`
-is silently `null` there — no `knowledgeFile` loaded, no `profileKey` slice
-picked. Fix is a one-line regex change in `lib/sections.js:87` whenever it's
-prioritized.
+**Bug found and fixed:** `matchSection()` never matched the "Abschluss" page
+because `lib/sections.js:87` expected route `completion` but the live route
+is `finish` — `currentSectionMeta` was silently `null` there (no
+`knowledgeFile` loaded, no `profileKey` slice picked). Regex corrected to
+`/\/tax-assistant\/finish(\/|$)/`.
 
 Case ID (`XTTM-F8SP-D7TL` in the URLs above) is per-taxpayer and stable
 across the session; don't hardcode it.
@@ -270,7 +269,7 @@ JSON.stringify(window.__zhtaSummarize(), null, 1);
 | `/securities` | overview | summary card w/ position counts |
 | `/securities/security-list` | list/table | 1 `<table>`, 16 rows, 1 real input (search box) |
 | `/assets` | overview | 0 inputs, no subsection cards rendered (user has no wealth entries) |
-| `/finish` | overview | 0 inputs; **note:** `lib/sections.js` expects `completion`, not `finish` — see bug note above |
+| `/finish` | overview | 0 inputs; `lib/sections.js` routeMatch fixed to match this (was `completion`) |
 
 Not yet inspected: `/personal` subsections beyond personal-data (Kinder,
 Unterstützte Personen, Vertreter, Schenkungen, Kapitalleistungen), other
