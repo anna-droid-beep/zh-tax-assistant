@@ -582,7 +582,8 @@ function renderSuggestions(suggestions, fields, tabId) {
     const group = field?.group ?? [];
     const groupKey = group.join(" › ");
     if (groupKey && groupKey !== lastGroupKey) {
-      container.insertAdjacentHTML("beforeend", `<div class="suggestion-group">${escapeHtml(groupKey)}</div>`);
+      const groupHtml = group.map((g) => escapeHtml(g)).join('<span class="suggestion-group__sep"> › </span>');
+      container.insertAdjacentHTML("beforeend", `<div class="suggestion-group">${groupHtml}</div>`);
     }
     lastGroupKey = groupKey;
 
