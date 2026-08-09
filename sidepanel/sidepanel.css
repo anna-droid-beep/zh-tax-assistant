@@ -298,6 +298,19 @@ button:disabled:hover { background: var(--ink); border-color: var(--ink); }
 
 .suggestions { display: flex; flex-direction: column; gap: 12px; }
 
+.suggestion-group {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--steel);
+  padding-top: 10px;
+  margin-top: 2px;
+  border-top: 1px solid var(--line);
+}
+.suggestion-group:first-child { border-top: none; padding-top: 0; margin-top: 0; }
+
 .suggestion {
   position: relative;
   background: var(--paper);

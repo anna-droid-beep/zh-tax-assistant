@@ -10,10 +10,17 @@
 //
 // Message protocol (mirrored as plain strings in sidepanel/sidepanel.js):
 //   ZHTA_PING          -> { hash }
-//   ZHTA_SCAN_FIELDS   -> { fields: [{id, label, type, currentValue, options?}] }
+//   ZHTA_SCAN_FIELDS   -> { fields: [{id, label, type, currentValue, options?, group}] }
 //   ZHTA_FILL_FIELD    { fieldId, value } -> { ok }
 // Outgoing (unsolicited, on navigation):
 //   ZHTA_SECTION_CHANGED { hash }
+//
+// `group` (see getGroupPath below) is the field's nested section/subsection
+// path as shown on the page, outermost first - e.g. ["Erwerb", "Nebenerwerb"].
+// The app repeats identical field labels ("Von", "Nettolohn", ...) across
+// parallel groups (Haupterwerb/Nebenerwerb/...), so this is what lets the AI
+// and the sidepanel tell those repeats apart. See docs/zhprivatetax-dom-notes.md
+// for how this was reverse-engineered from the live DOM.
 
 const MSG = {
   PING: "ZHTA_PING",
@@ -59,6 +66,102 @@ function isVisible(elm) {
   return !!(elm.offsetWidth || elm.offsetHeight || elm.getClientRects().length);
 }
 
+/** Text of an element with tooltip/dialog/button noise stripped (e.g. a heading whose
+ * textContent also pulls in a nested help-text <dialog> - see docs/zhprivatetax-dom-notes.md). */
+function cleanText(el) {
+  const clone = el.cloneNode(true);
+  clone.querySelectorAll('dialog, [role="dialog"], button, [aria-hidden="true"]').forEach((n) => n.remove());
+  return clone.textContent.trim();
+}
+
+/** An ancestor's own group label, if it has one - a <fieldset>'s <legend>, or an ARIA name. */
+function getContainerName(elm) {
+  const ariaLabel = elm.getAttribute("aria-label");
+  if (ariaLabel?.trim()) return ariaLabel.trim();
+
+  const labelledBy = elm.getAttribute("aria-labelledby");
+  if (labelledBy) {
+    const text = labelledBy
+      .split(/\s+/)
+      .map((id) => document.getElementById(id)?.textContent?.trim())
+      .filter(Boolean)
+      .join(" ");
+    if (text) return text;
+  }
+
+  if (elm.tagName === "FIELDSET") {
+    const legend = elm.querySelector(":scope > legend");
+    if (legend) {
+      const text = cleanText(legend);
+      if (text) return text;
+    }
+  }
+
+  return null;
+}
+
+/** Nearest heading among elm's preceding siblings - section subtitles on this app sit
+ * as a sibling of the container they title, not as its wrapper (see docs), and one
+ * subtitle titles every fieldset that follows it until the next subtitle. Skips (but
+ * doesn't stop at) a sibling that is or contains a <fieldset>: a heading nested in
+ * *that* sibling belongs to its own legend, a different group, not ours. */
+function precedingHeadingText(elm) {
+  let sib = elm.previousElementSibling;
+  while (sib) {
+    const guardedByFieldset = sib.tagName === "FIELDSET" || !!sib.querySelector("fieldset");
+    if (!guardedByFieldset) {
+      const heading = /^H[1-6]$/.test(sib.tagName) || sib.getAttribute("role") === "heading" ? sib : sib.querySelector("h1, h2, h3, h4, h5, h6, [role='heading']");
+      if (heading) {
+        const text = cleanText(heading);
+        if (text) return text;
+      }
+    }
+    sib = sib.previousElementSibling;
+  }
+  return null;
+}
+
+/** A field's nested section/subsection path, outermost first - e.g. ["Erwerb", "Nebenerwerb"]. */
+function getGroupPath(elm, root) {
+  const labels = [];
+  let node = elm.parentElement;
+  while (node && node !== root) {
+    const own = getContainerName(node);
+    if (own) labels.push(own);
+    const preceding = precedingHeadingText(node);
+    if (preceding) labels.push(preceding);
+    node = node.parentElement;
+  }
+
+  const fieldLabel = getAccessibleName(elm);
+  const path = [];
+  for (const label of labels.reverse()) {
+    if (label === fieldLabel) continue;
+    if (path[path.length - 1] === label) continue;
+    path.push(label);
+  }
+  return path;
+}
+
+/** Strips whatever group-path prefix is shared by every field (e.g. ["Hauptbereich", "Erwerb"]
+ * page-chrome headings picked up by getGroupPath) - a prefix present on every field can't
+ * disambiguate any of them, it's just page/section title noise. Mutates in place. */
+function stripCommonGroupPrefix(fields) {
+  const groups = fields.map((f) => f.group).filter((g) => g.length);
+  if (groups.length < 2) return;
+
+  let commonLength = 0;
+  outer: for (let i = 0; i < groups[0].length; i++) {
+    const label = groups[0][i];
+    for (const g of groups) {
+      if (g[i] !== label) break outer;
+    }
+    commonLength = i + 1;
+  }
+  if (commonLength === 0) return;
+  for (const f of fields) f.group = f.group.slice(commonLength);
+}
+
 function currentValueOf(elm) {
   if (elm.tagName === "SELECT") {
     return elm.selectedOptions?.[0]?.textContent?.trim() || "";
@@ -88,6 +191,7 @@ function scanFields() {
       label,
       type: elm.tagName === "SELECT" ? "select" : elm.type || "text",
       currentValue: currentValueOf(elm),
+      group: getGroupPath(elm, root),
     };
     if (elm.tagName === "SELECT") {
       field.options = Array.from(elm.options).map((o) => o.textContent.trim());
@@ -95,6 +199,7 @@ function scanFields() {
     fields.push(field);
   });
 
+  stripCommonGroupPrefix(fields);
   return fields;
 }
 

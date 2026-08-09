@@ -560,21 +560,37 @@ async function requestSuggestions(fields, tabId) {
     const sectionGuidance = currentSectionMeta ? await loadKnowledge(currentSectionMeta.knowledgeFile) : "";
     const profileSlice = currentSectionMeta ? profile[currentSectionMeta.profileKey] : profile;
     const { suggestions } = await suggestFieldValues(settings, { sectionGuidance, profileSlice, fields });
-    renderSuggestions(suggestions, tabId);
+    renderSuggestions(suggestions, fields, tabId);
   } catch (err) {
     el("suggestions").innerHTML = `<div class="hint">Couldn't get suggestions: ${escapeHtml(err.message)}</div>`;
     if (err instanceof MissingApiKeyError || err instanceof MissingConfigError) await refreshNoKeyBanner();
   }
 }
 
-function renderSuggestions(suggestions, tabId) {
+function renderSuggestions(suggestions, fields, tabId) {
   const container = el("suggestions");
   container.innerHTML = "";
-  for (const s of suggestions) {
+  const fieldsById = new Map(fields.map((f) => [f.id, f]));
+  const fieldOrder = new Map(fields.map((f, i) => [f.id, i]));
+  const ordered = suggestions
+    .slice()
+    .sort((a, b) => (fieldOrder.get(a.fieldId) ?? Infinity) - (fieldOrder.get(b.fieldId) ?? Infinity));
+
+  let lastGroupKey = null;
+  for (const s of ordered) {
+    const field = fieldsById.get(s.fieldId);
+    const group = field?.group ?? [];
+    const groupKey = group.join(" › ");
+    if (groupKey && groupKey !== lastGroupKey) {
+      container.insertAdjacentHTML("beforeend", `<div class="suggestion-group">${escapeHtml(groupKey)}</div>`);
+    }
+    lastGroupKey = groupKey;
+
     const div = document.createElement("div");
     div.className = "suggestion";
+    const fieldLabel = field?.label ?? s.fieldId;
     div.innerHTML = `
-      <div class="label">${escapeHtml(s.fieldId)} <span class="confidence ${s.confidence}">${s.confidence}</span></div>
+      <div class="label">${escapeHtml(fieldLabel)} <span class="confidence ${s.confidence}">${s.confidence}</span></div>
       <div class="rationale">${escapeHtml(s.rationale || "")}</div>
       <input type="text" value="${escapeAttr(s.value ?? "")}" />
       <div class="actions">
