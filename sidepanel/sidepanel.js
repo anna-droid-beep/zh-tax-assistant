@@ -20,10 +20,10 @@ const MSG = {
 };
 
 let profile = null;
-const docs = []; // { id, filename, docType, status, extractedFields, error }
 let currentStep = "upload";
 let currentSectionMeta = null;
 const knowledgeCache = {};
+let chatDocIndex = 0;
 
 const el = (id) => document.getElementById(id);
 
@@ -32,8 +32,7 @@ async function init() {
   await refreshNoKeyBanner();
   el("openOptions").addEventListener("click", () => chrome.runtime.openOptionsPage());
 
-  renderDocTypeList();
-  renderDocList();
+  startDocumentChat();
   renderProfileSummary();
 
   document.querySelectorAll(".step").forEach((btn) =>
@@ -92,97 +91,163 @@ function capitalize(s) {
   return s[0].toUpperCase() + s.slice(1);
 }
 
-// ---------- Step 1: documents ----------
+// ---------- Step 1: documents (chat-like, one document type at a time) ----------
 
-function renderDocTypeList() {
-  const container = el("docTypeList");
-  container.innerHTML = "";
-  for (const dt of DOCUMENT_TYPES) {
-    const row = document.createElement("div");
-    row.className = "doc-type-row";
-    row.innerHTML = `
-      <div>
-        <div class="label">${dt.label}</div>
-        <div class="sub">Goes under ${dt.section}</div>
-      </div>
-      <label class="secondary" style="cursor:pointer; display:inline-block; padding:6px 10px; border:1px solid var(--border); border-radius:6px;">
-        Upload
-        <input type="file" accept="image/*,application/pdf" style="display:none" data-doctype="${dt.id}" />
-      </label>
-    `;
-    row.querySelector("input[type=file]").addEventListener("change", (e) => {
-      const file = e.target.files[0];
-      if (file) handleFileUpload(dt.id, file);
-      e.target.value = "";
-    });
-    container.appendChild(row);
-  }
+async function extractDocument(docType, file) {
+  const settings = await getSettings();
+  const { base64, mediaType } = await readFileAsBase64(file);
+  const docId = crypto.randomUUID();
+  console.log(`[ZH Tax Assistant] extracting "${file.name}" as ${docType.id} via ${settings.providerId}, mediaType=${mediaType}, size=${file.size}B`);
+  const extracted = await extractDocumentFields(settings, { base64, mediaType }, docType.id, extractionPromptFor(docType.id));
+  applyExtractionToProfile(docType.id, docId, extracted);
+  await setProfile(profile);
+  return extracted;
 }
 
-function renderDocList() {
-  const list = el("docList");
-  list.innerHTML = "";
-  for (const doc of docs) {
-    const li = document.createElement("li");
-    li.className = "doc-item";
-    li.innerHTML = `
-      <div class="doc-row">
-        <span>${escapeHtml(doc.filename)}</span>
-        <span class="doc-status ${doc.status}">${statusLabel(doc)}</span>
-      </div>
-      ${doc.status === "error" ? `<div class="doc-error">${escapeHtml(doc.error || "Unknown error")}</div>` : ""}
-      ${doc.status === "error" && doc.file ? `<button class="small secondary retry">Retry</button>` : ""}
-    `;
-    if (doc.status === "error" && doc.file) {
-      li.querySelector(".retry").addEventListener("click", () => handleFileUpload(doc.docType, doc.file, doc.id));
-    }
-    list.appendChild(li);
-  }
+function chatLog() {
+  return el("chatLog");
 }
 
-function statusLabel(doc) {
-  if (doc.status === "extracting") return "Extracting…";
-  if (doc.status === "done") return "Extracted";
-  if (doc.status === "error") return "Failed";
-  return "Pending";
+function appendBubble(role, html) {
+  const div = document.createElement("div");
+  div.className = `chat-msg ${role}`;
+  div.innerHTML = html;
+  chatLog().appendChild(div);
+  chatLog().scrollTop = chatLog().scrollHeight;
+  return div;
 }
 
-async function handleFileUpload(docTypeId, file, existingDocId) {
-  let doc = existingDocId && docs.find((d) => d.id === existingDocId);
-  if (doc) {
-    doc.status = "extracting";
-    doc.error = null;
-  } else {
-    doc = {
-      id: crypto.randomUUID(),
-      filename: file.name,
-      docType: docTypeId,
-      status: "extracting",
-      file, // kept in memory only (for Retry) - never persisted to chrome.storage
-    };
-    docs.push(doc);
-  }
-  renderDocList();
+function uploadControlHtml(label) {
+  return `
+    <label class="upload-btn">${label}
+      <input type="file" accept="image/*,application/pdf" style="display:none" />
+    </label>
+  `;
+}
 
+function startDocumentChat() {
+  chatLog().innerHTML = "";
+  chatDocIndex = 0;
+  appendBubble(
+    "assistant",
+    `<div class="bubble">Let's get your documents in one at a time — I'll pull out the numbers as we go and tell you
+      what I found before moving on. You can always switch tabs above if you'd rather do this a different way.</div>`
+  );
+  askForDocType();
+}
+
+function askForDocType() {
+  if (chatDocIndex >= DOCUMENT_TYPES.length) {
+    appendBubble(
+      "assistant",
+      `<div class="bubble">That's every document type I know how to read. Head to Review when you're ready,
+        or come back here any time to add more.</div>`
+    );
+    return;
+  }
+  const dt = DOCUMENT_TYPES[chatDocIndex];
+  const bubble = appendBubble(
+    "assistant",
+    `<div class="bubble">Do you have a <strong>${escapeHtml(dt.label)}</strong> to upload?</div>
+     <div class="msg-actions">
+       ${uploadControlHtml("Upload")}
+       <button type="button" class="small secondary skip-btn">I don't have this</button>
+     </div>`
+  );
+  const lock = () => bubble.querySelector(".msg-actions")?.remove();
+
+  bubble.querySelector("input[type=file]").addEventListener("change", (e) => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    lock();
+    appendBubble("user", `<div class="bubble">📎 ${escapeHtml(file.name)}</div>`);
+    handleChatUpload(dt, file);
+  });
+  bubble.querySelector(".skip-btn").addEventListener("click", () => {
+    lock();
+    appendBubble("user", `<div class="bubble">I don't have this document.</div>`);
+    chatDocIndex++;
+    askForDocType();
+  });
+}
+
+async function handleChatUpload(dt, file) {
+  const thinking = appendBubble("assistant", `<div class="bubble">Reading the document…</div>`);
   try {
-    const settings = await getSettings();
-    const { base64, mediaType } = await readFileAsBase64(file);
-    console.log(`[ZH Tax Assistant] extracting "${file.name}" as ${docTypeId} via ${settings.providerId}, mediaType=${mediaType}, size=${file.size}B`);
-    const extracted = await extractDocumentFields(settings, { base64, mediaType }, docTypeId, extractionPromptFor(docTypeId));
-    doc.status = "done";
-    doc.extractedFields = extracted;
-    applyExtractionToProfile(docTypeId, doc.id, extracted);
-    await setProfile(profile);
+    const extracted = await extractDocument(dt, file);
+    thinking.remove();
+    appendBubble(
+      "assistant",
+      `<div class="bubble">I managed to extract the following from your ${escapeHtml(dt.label.toLowerCase())}:</div>
+       <div class="bubble extract-summary">${formatExtractedSummary(extracted)}</div>`
+    );
+    renderProfileSummary();
+    promptNextAfterSuccess(dt);
   } catch (err) {
-    doc.status = "error";
-    doc.error = err?.message || String(err);
+    thinking.remove();
     console.error(`[ZH Tax Assistant] extraction failed for "${file.name}":`, err);
+    const bubble = appendBubble(
+      "assistant",
+      `<div class="bubble error">Sorry, I couldn't read that: ${escapeHtml(err?.message || String(err))}</div>
+       <div class="msg-actions">${uploadControlHtml("Try again")}</div>`
+    );
+    bubble.querySelector("input[type=file]").addEventListener("change", (e) => {
+      const f = e.target.files[0];
+      e.target.value = "";
+      if (!f) return;
+      bubble.querySelector(".msg-actions")?.remove();
+      appendBubble("user", `<div class="bubble">📎 ${escapeHtml(f.name)}</div>`);
+      handleChatUpload(dt, f);
+    });
     if (err instanceof MissingApiKeyError || err instanceof MissingConfigError) {
       await refreshNoKeyBanner();
     }
   }
-  renderDocList();
-  renderProfileSummary();
+}
+
+function promptNextAfterSuccess(dt) {
+  const bubble = appendBubble(
+    "assistant",
+    `<div class="bubble">Got it. Do you have another ${escapeHtml(dt.label.toLowerCase())} to add, or should we move on?</div>
+     <div class="msg-actions">
+       ${uploadControlHtml("Add another")}
+       <button type="button" class="small secondary next-btn">Next</button>
+     </div>`
+  );
+  const lock = () => bubble.querySelector(".msg-actions")?.remove();
+
+  bubble.querySelector("input[type=file]").addEventListener("change", (e) => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    lock();
+    appendBubble("user", `<div class="bubble">📎 ${escapeHtml(file.name)}</div>`);
+    handleChatUpload(dt, file);
+  });
+  bubble.querySelector(".next-btn").addEventListener("click", () => {
+    lock();
+    chatDocIndex++;
+    askForDocType();
+  });
+}
+
+function formatExtractedSummary(extracted) {
+  const rows = Object.entries(extracted)
+    .filter(([k, v]) => k !== "sourceDocumentId" && v !== null && v !== undefined && v !== "")
+    .map(([k, v]) => {
+      let display;
+      if (Array.isArray(v)) display = `${v.length} item${v.length === 1 ? "" : "s"}`;
+      else if (typeof v === "boolean") display = v ? "Yes" : "No";
+      else display = escapeHtml(String(v));
+      return `<div class="kv"><span class="k">${escapeHtml(humanizeKey(k))}</span><span class="v">${display}</span></div>`;
+    });
+  return rows.join("") || `<div class="kv"><span class="k">—</span><span class="v">Nothing extracted</span></div>`;
+}
+
+function humanizeKey(key) {
+  const spaced = key.replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
 function readFileAsBase64(file) {
@@ -223,7 +288,7 @@ function applyExtractionToProfile(docTypeId, docId, extracted) {
       patch.securities = { eTaxStatements: [...profile.securities.eTaxStatements, record] };
       break;
     case "broker-statement":
-      if (extracted.isNonSwissBroker && (extracted.brokerId === "ibkr" || extracted.brokerId === "morganStanleyAtWork")) {
+      if (extracted.brokerId === "ibkr" || extracted.brokerId === "morganStanleyAtWork") {
         patch.securities = {
           bulkImportBrokers: [
             ...profile.securities.bulkImportBrokers,
