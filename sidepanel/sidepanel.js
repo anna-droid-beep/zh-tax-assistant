@@ -99,7 +99,7 @@ async function extractDocument(docType, file) {
   const docId = crypto.randomUUID();
   console.log(`[ZH Tax Assistant] extracting "${file.name}" as ${docType.id} via ${settings.providerId}, mediaType=${mediaType}, size=${file.size}B`);
   const extracted = await extractDocumentFields(settings, { base64, mediaType }, docType.id, extractionPromptFor(docType.id));
-  applyExtractionToProfile(docType.id, docId, extracted);
+  applyExtractionToProfile(docType.id, docId, extracted, file.name);
   await setProfile(profile);
   return extracted;
 }
@@ -267,7 +267,7 @@ function readFileAsBase64(file) {
   });
 }
 
-function applyExtractionToProfile(docTypeId, docId, extracted) {
+function applyExtractionToProfile(docTypeId, docId, extracted, filename) {
   const record = { ...extracted, sourceDocumentId: docId };
   const patch = {};
 
@@ -301,7 +301,12 @@ function applyExtractionToProfile(docTypeId, docId, extracted) {
           ],
         };
       } else if (Array.isArray(extracted.positions)) {
-        patch.securities = { securitiesList: [...profile.securities.securitiesList, ...extracted.positions] };
+        patch.securities = {
+          securitiesList: [
+            ...profile.securities.securitiesList,
+            ...extracted.positions.map((p) => ({ ...p, sourceDocumentId: docId })),
+          ],
+        };
       }
       break;
     default:
@@ -310,17 +315,73 @@ function applyExtractionToProfile(docTypeId, docId, extracted) {
 
   patch.documents = [
     ...profile.documents,
-    { id: docId, docType: docTypeId, extractedAt: new Date().toISOString(), extractedFields: extracted },
+    { id: docId, filename: filename || null, docType: docTypeId, extractedAt: new Date().toISOString(), extractedFields: extracted },
   ];
 
   profile = mergeProfile(profile, patch);
 }
 
+// Removes a document and every extracted record it contributed, across all
+// profile sections. Keep this array list in sync with the sections
+// applyExtractionToProfile() writes sourceDocumentId-tagged records into.
+async function removeDocument(docId) {
+  const without = (arr) => arr.filter((item) => item.sourceDocumentId !== docId);
+  const patch = {
+    documents: profile.documents.filter((d) => d.id !== docId),
+    income: { employment: without(profile.income.employment) },
+    deductions: {
+      pillar3a: without(profile.deductions.pillar3a),
+      insurancePremiums: without(profile.deductions.insurancePremiums),
+      charitableDonations: without(profile.deductions.charitableDonations),
+    },
+    securities: {
+      eTaxStatements: without(profile.securities.eTaxStatements),
+      bulkImportBrokers: without(profile.securities.bulkImportBrokers),
+      securitiesList: without(profile.securities.securitiesList),
+    },
+  };
+  profile = mergeProfile(profile, patch);
+  await setProfile(profile);
+  renderProfileSummary();
+}
+
 // ---------- Step 2: review ----------
+
+function docTypeLabel(docTypeId) {
+  return DOCUMENT_TYPES.find((dt) => dt.id === docTypeId)?.label || docTypeId;
+}
+
+function renderDocumentsSection() {
+  const div = document.createElement("div");
+  div.className = "profile-section documents-section";
+  const cards = profile.documents.length
+    ? profile.documents
+        .map(
+          (doc) => `
+      <div class="doc-card" data-doc-id="${escapeAttr(doc.id)}">
+        <div class="doc-card-head">
+          <span class="doc-name">${escapeHtml(doc.filename || docTypeLabel(doc.docType))}</span>
+          <span class="doc-type">${escapeHtml(docTypeLabel(doc.docType))}</span>
+          <button type="button" class="doc-remove" data-doc-id="${escapeAttr(doc.id)}" aria-label="Remove ${escapeAttr(
+            doc.filename || docTypeLabel(doc.docType)
+          )}" title="Remove this document">×</button>
+        </div>
+        <div class="doc-fields">${formatExtractedSummary(doc.extractedFields)}</div>
+      </div>`
+        )
+        .join("")
+    : `<p class="hint">No documents uploaded yet.</p>`;
+  div.innerHTML = `<h4>Documents</h4>${cards}`;
+  div.querySelectorAll(".doc-remove").forEach((btn) => {
+    btn.addEventListener("click", () => removeDocument(btn.dataset.docId));
+  });
+  return div;
+}
 
 function renderProfileSummary() {
   const container = el("profileSummary");
   container.innerHTML = "";
+  container.appendChild(renderDocumentsSection());
   const sections = [
     {
       title: "Persönliches",
