@@ -4,8 +4,6 @@ import { matchSection } from "../lib/sections.js";
 import { extractDocumentFields, suggestFieldValues, getProviderMeta, MissingApiKeyError, MissingConfigError } from "../lib/providers/index.js";
 import { extractionPromptFor } from "../lib/prompts.js";
 import { parseIbkrCsv } from "../lib/csv/parseIbkr.js";
-import { parseMsawFiles } from "../lib/csv/parseMsaw.js";
-import { unzip } from "../lib/zip/unzip.js";
 
 // -- message protocol shared (by convention, not import) with content/content-script.js --
 const MSG = {
@@ -24,6 +22,15 @@ let currentStep = "upload";
 let currentSectionMeta = null;
 const knowledgeCache = {};
 let chatDocIndex = 0;
+let securitiesChatIndex = 0;
+let securitiesChatStarted = false;
+const activeBulkImportBubbles = new Set(); // bubbles still waiting on the user to open a security's detail page
+
+// The Documents tab chat only handles doc types outside the securities
+// section - those are handled by the Fill In tab's securities chat instead
+// (see startSecuritiesChat), scoped to the section the user is actually on.
+const CHAT_DOCUMENT_TYPES = DOCUMENT_TYPES.filter((dt) => dt.section !== "securities");
+const SECURITIES_DOC_TYPES = DOCUMENT_TYPES.filter((dt) => dt.section === "securities");
 
 const el = (id) => document.getElementById(id);
 
@@ -108,12 +115,16 @@ function chatLog() {
   return el("chatLog");
 }
 
-function appendBubble(role, html) {
+function securitiesChatLog() {
+  return el("securitiesChatLog");
+}
+
+function appendBubble(container, role, html) {
   const div = document.createElement("div");
   div.className = `chat-msg ${role}`;
   div.innerHTML = html;
-  chatLog().appendChild(div);
-  chatLog().scrollTop = chatLog().scrollHeight;
+  container.appendChild(div);
+  container.scrollTop = container.scrollHeight;
   return div;
 }
 
@@ -129,6 +140,7 @@ function startDocumentChat() {
   chatLog().innerHTML = "";
   chatDocIndex = 0;
   appendBubble(
+    chatLog(),
     "assistant",
     `<div class="bubble">Let's get your documents in one at a time — I'll pull out the numbers as we go and tell you
       what I found before moving on. You can always switch tabs above if you'd rather do this a different way.</div>`
@@ -136,100 +148,186 @@ function startDocumentChat() {
   askForDocType();
 }
 
-function askForDocType() {
-  if (chatDocIndex >= DOCUMENT_TYPES.length) {
-    appendBubble(
-      "assistant",
-      `<div class="bubble">That's every document type I know how to read. Head to Review when you're ready,
-        or come back here any time to add more.</div>`
-    );
-    return;
-  }
-  const dt = DOCUMENT_TYPES[chatDocIndex];
-  const bubble = appendBubble(
-    "assistant",
-    `<div class="bubble">Do you have a <strong>${escapeHtml(dt.label)}</strong> to upload?</div>
-     <div class="msg-actions">
-       ${uploadControlHtml("Upload")}
-       <button type="button" class="small secondary skip-btn">I don't have this</button>
-     </div>`
-  );
-  const lock = () => bubble.querySelector(".msg-actions")?.remove();
-
-  bubble.querySelector("input[type=file]").addEventListener("change", (e) => {
-    const file = e.target.files[0];
-    e.target.value = "";
-    if (!file) return;
-    lock();
-    appendBubble("user", `<div class="bubble"><span class="file-tag">FILE</span>${escapeHtml(file.name)}</div>`);
-    handleChatUpload(dt, file);
-  });
-  bubble.querySelector(".skip-btn").addEventListener("click", () => {
-    lock();
-    appendBubble("user", `<div class="bubble">I don't have this document.</div>`);
-    chatDocIndex++;
-    askForDocType();
-  });
-}
-
-async function handleChatUpload(dt, file) {
-  const thinking = appendBubble("assistant", `<div class="bubble">Reading the document…</div>`);
-  try {
-    const extracted = await extractDocument(dt, file);
-    thinking.remove();
-    appendBubble(
-      "assistant",
-      `<div class="bubble">I managed to extract the following from your ${escapeHtml(dt.label.toLowerCase())}:</div>
-       <div class="bubble extract-summary">${formatExtractedSummary(extracted)}</div>`
-    );
-    renderProfileSummary();
-    promptNextAfterSuccess(dt);
-  } catch (err) {
-    thinking.remove();
-    console.error(`[ZH Tax Assistant] extraction failed for "${file.name}":`, err);
+/**
+ * Builds the "ask for doc type -> upload -> extract -> ask for another" loop
+ * shared by the Documents tab chat and the Fill In tab's securities chat -
+ * they differ only in which chat log/doc-type list/index they use, and what
+ * (if anything) happens right after a successful extraction.
+ */
+function createDocChat({ log, docTypes, getIndex, incIndex, doneHtml, afterExtract }) {
+  function askForType() {
+    if (getIndex() >= docTypes.length) {
+      appendBubble(log(), "assistant", doneHtml);
+      return;
+    }
+    const dt = docTypes[getIndex()];
     const bubble = appendBubble(
+      log(),
       "assistant",
-      `<div class="bubble error">Sorry, I couldn't read that: ${escapeHtml(err?.message || String(err))}</div>
-       <div class="msg-actions">${uploadControlHtml("Try again")}</div>`
+      `<div class="bubble">Do you have a <strong>${escapeHtml(dt.label)}</strong> to upload?</div>
+       <div class="msg-actions">
+         ${uploadControlHtml("Upload")}
+         <button type="button" class="small secondary skip-btn">I don't have this</button>
+       </div>`
     );
+    const lock = () => bubble.querySelector(".msg-actions")?.remove();
+
     bubble.querySelector("input[type=file]").addEventListener("change", (e) => {
-      const f = e.target.files[0];
+      const file = e.target.files[0];
       e.target.value = "";
-      if (!f) return;
-      bubble.querySelector(".msg-actions")?.remove();
-      appendBubble("user", `<div class="bubble"><span class="file-tag">FILE</span>${escapeHtml(f.name)}</div>`);
-      handleChatUpload(dt, f);
+      if (!file) return;
+      lock();
+      appendBubble(log(), "user", `<div class="bubble"><span class="file-tag">FILE</span>${escapeHtml(file.name)}</div>`);
+      handleUpload(dt, file);
     });
-    if (err instanceof MissingApiKeyError || err instanceof MissingConfigError) {
-      await refreshNoKeyBanner();
+    bubble.querySelector(".skip-btn").addEventListener("click", () => {
+      lock();
+      appendBubble(log(), "user", `<div class="bubble">I don't have this document.</div>`);
+      incIndex();
+      askForType();
+    });
+  }
+
+  async function handleUpload(dt, file) {
+    const thinking = appendBubble(log(), "assistant", `<div class="bubble">Reading the document…</div>`);
+    try {
+      const extracted = await extractDocument(dt, file);
+      thinking.remove();
+      appendBubble(
+        log(),
+        "assistant",
+        `<div class="bubble">I managed to extract the following from your ${escapeHtml(dt.label.toLowerCase())}:</div>
+         <div class="bubble extract-summary">${formatExtractedSummary(extracted)}</div>`
+      );
+      renderProfileSummary();
+      afterExtract?.(dt, extracted);
+      promptNext(dt);
+    } catch (err) {
+      thinking.remove();
+      console.error(`[ZH Tax Assistant] extraction failed for "${file.name}":`, err);
+      const bubble = appendBubble(
+        log(),
+        "assistant",
+        `<div class="bubble error">Sorry, I couldn't read that: ${escapeHtml(err?.message || String(err))}</div>
+         <div class="msg-actions">${uploadControlHtml("Try again")}</div>`
+      );
+      bubble.querySelector("input[type=file]").addEventListener("change", (e) => {
+        const f = e.target.files[0];
+        e.target.value = "";
+        if (!f) return;
+        bubble.querySelector(".msg-actions")?.remove();
+        appendBubble(log(), "user", `<div class="bubble"><span class="file-tag">FILE</span>${escapeHtml(f.name)}</div>`);
+        handleUpload(dt, f);
+      });
+      if (err instanceof MissingApiKeyError || err instanceof MissingConfigError) {
+        await refreshNoKeyBanner();
+      }
     }
   }
+
+  function promptNext(dt) {
+    const bubble = appendBubble(
+      log(),
+      "assistant",
+      `<div class="bubble">Got it. Do you have another ${escapeHtml(dt.label.toLowerCase())} to add, or should we move on?</div>
+       <div class="msg-actions">
+         ${uploadControlHtml("Add another")}
+         <button type="button" class="small secondary next-btn">Next</button>
+       </div>`
+    );
+    const lock = () => bubble.querySelector(".msg-actions")?.remove();
+
+    bubble.querySelector("input[type=file]").addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      e.target.value = "";
+      if (!file) return;
+      lock();
+      appendBubble(log(), "user", `<div class="bubble"><span class="file-tag">FILE</span>${escapeHtml(file.name)}</div>`);
+      handleUpload(dt, file);
+    });
+    bubble.querySelector(".next-btn").addEventListener("click", () => {
+      lock();
+      incIndex();
+      askForType();
+    });
+  }
+
+  return askForType;
 }
 
-function promptNextAfterSuccess(dt) {
-  const bubble = appendBubble(
-    "assistant",
-    `<div class="bubble">Got it. Do you have another ${escapeHtml(dt.label.toLowerCase())} to add, or should we move on?</div>
-     <div class="msg-actions">
-       ${uploadControlHtml("Add another")}
-       <button type="button" class="small secondary next-btn">Next</button>
-     </div>`
-  );
-  const lock = () => bubble.querySelector(".msg-actions")?.remove();
+const askForDocType = createDocChat({
+  log: chatLog,
+  docTypes: CHAT_DOCUMENT_TYPES,
+  getIndex: () => chatDocIndex,
+  incIndex: () => chatDocIndex++,
+  doneHtml: `<div class="bubble">That's every document type I know how to read here. Head to Review when you're ready,
+    or come back here any time to add more. Bank/broker/e-tax statements for Wertschriften are handled in the
+    Fill In tab instead, once you're on that section.</div>`,
+});
 
-  bubble.querySelector("input[type=file]").addEventListener("change", (e) => {
-    const file = e.target.files[0];
-    e.target.value = "";
-    if (!file) return;
-    lock();
-    appendBubble("user", `<div class="bubble"><span class="file-tag">FILE</span>${escapeHtml(file.name)}</div>`);
-    handleChatUpload(dt, file);
-  });
-  bubble.querySelector(".next-btn").addEventListener("click", () => {
-    lock();
-    chatDocIndex++;
-    askForDocType();
-  });
+// ---------- Fill In: securities document chat (Wertschriften) ----------
+//
+// Scoped to the Fill In tab when the user is on the securities section (see
+// updateSectionHeader below). Asks for the same two securities doc types the
+// Documents chat used to handle up front, but now paired with live guidance
+// on where to enter each one, plus a "Fill it for me" bulk-import shortcut
+// for IBKR statements (see renderBulkImportUI/runBulkImport further down).
+
+function startSecuritiesChat() {
+  securitiesChatLog().innerHTML = "";
+  securitiesChatIndex = 0;
+  activeBulkImportBubbles.clear();
+  appendBubble(
+    securitiesChatLog(),
+    "assistant",
+    `<div class="bubble">Let's get your Wertschriften documents in one at a time — upload each one and I'll tell you
+      exactly where it goes on this page.</div>`
+  );
+  // Carries the "Fill it for me" offer across a sidepanel reload - the chat
+  // itself doesn't persist, but profile.securities.bulkImportBrokers does.
+  if (profile.securities.bulkImportBrokers.some((b) => b.brokerId === "ibkr")) {
+    const reminder = appendBubble(
+      securitiesChatLog(),
+      "assistant",
+      `<div class="bubble">I still have an Interactive Brokers statement on file from earlier — once its security
+        is added and open, I can bulk-import the transactions.</div>
+       <div class="msg-actions"><button type="button" class="small fill-for-me-btn">Fill it for me</button></div>`
+    );
+    reminder.querySelector(".fill-for-me-btn")?.addEventListener("click", () => startFillItForMe(reminder));
+  }
+  askForSecuritiesDocType();
+}
+
+const askForSecuritiesDocType = createDocChat({
+  log: securitiesChatLog,
+  docTypes: SECURITIES_DOC_TYPES,
+  getIndex: () => securitiesChatIndex,
+  incIndex: () => securitiesChatIndex++,
+  doneHtml: `<div class="bubble">That's every securities document type I know how to read. Come back here any time to add more.</div>`,
+  afterExtract: (dt, extracted) => {
+    const guidance = appendBubble(securitiesChatLog(), "assistant", securitiesGuidanceHtml(dt, extracted));
+    guidance.querySelector(".fill-for-me-btn")?.addEventListener("click", () => startFillItForMe(guidance));
+  },
+});
+
+/** Where/how to enter an extracted securities document on the live ZHprivateTax page. */
+function securitiesGuidanceHtml(dt, extracted) {
+  if (dt.id === "etax-statement") {
+    return `<div class="bubble">This is a native e-Tax statement — the fastest way in is to open
+      <strong>Wertschriftenverzeichnis</strong> and use <strong>"eSteuerauszug importieren"</strong> to upload this
+      same file directly; the app reads it and adds every position for you.</div>`;
+  }
+  if (extracted?.brokerId === "ibkr") {
+    return `<div class="bubble">This looks like an Interactive Brokers statement. IBKR doesn't export a Swiss
+      e-tax statement, so you'd normally have to add the security via <strong>"Wertschrift suchen"</strong> and
+      type every buy/sell by hand — instead, I can bulk-import the transactions for you once the security is
+      added and its detail page is open.</div>
+      <div class="msg-actions"><button type="button" class="small fill-for-me-btn">Fill it for me</button></div>`;
+  }
+  return `<div class="bubble">This isn't a native Swiss e-tax statement, so add these positions by hand on
+    <strong>Wertschriftenverzeichnis</strong>: use <strong>"Wertschrift suchen"</strong> to look each one up by
+    ISIN, or the manual entry forms ("Bankkonto" / "Wertschrift und Guthaben" / "Wertschrift mit ausl. QS") for
+    anything not found there — use the values above.</div>`;
 }
 
 function formatExtractedSummary(extracted) {
@@ -288,7 +386,10 @@ function applyExtractionToProfile(docTypeId, docId, extracted) {
       patch.securities = { eTaxStatements: [...profile.securities.eTaxStatements, record] };
       break;
     case "broker-statement":
-      if (extracted.brokerId === "ibkr" || extracted.brokerId === "morganStanleyAtWork") {
+      // Only IBKR gets the bulk-import treatment (see securitiesGuidanceHtml)
+      // - flagging other brokers here would advertise a "Fill it for me"
+      // capability the securities chat never actually offers them.
+      if (extracted.brokerId === "ibkr") {
         patch.securities = {
           bulkImportBrokers: [
             ...profile.securities.bulkImportBrokers,
@@ -392,7 +493,7 @@ async function pingActiveTab() {
   if (!tab) {
     el("notOnSiteBanner").classList.remove("hidden");
     el("sectionHeader").classList.add("hidden");
-    el("bulkImportCard").classList.add("hidden");
+    el("securitiesChatLog").classList.add("hidden");
     return;
   }
   el("notOnSiteBanner").classList.add("hidden");
@@ -406,100 +507,118 @@ async function pingActiveTab() {
 
 async function updateSectionHeader(hash, tabId) {
   currentSectionMeta = matchSection(hash || "");
+  const isSecurities = currentSectionMeta?.id === "securities";
+
   el("sectionHeader").classList.remove("hidden");
   el("sectionName").textContent = currentSectionMeta ? currentSectionMeta.label : "Overview";
+  el("scanPage").classList.toggle("hidden", isSecurities);
+  el("suggestions").classList.toggle("hidden", isSecurities);
   el("suggestions").innerHTML = "";
   el("scanEmpty").classList.add("hidden");
+  el("securitiesChatLog").classList.toggle("hidden", !isSecurities);
 
-  if (currentSectionMeta?.id === "securities" && tabId) {
-    await refreshBulkImportCard(tabId);
-  } else {
-    el("bulkImportCard").classList.add("hidden");
+  if (isSecurities) {
+    if (!securitiesChatStarted) {
+      securitiesChatStarted = true;
+      startSecuritiesChat();
+    }
+    // Any "Fill it for me" bubble still waiting on the user to open a
+    // security's detail page re-checks itself on navigation, same as the
+    // old always-visible bulk-import card did - see renderBulkImportUI.
+    if (tabId) {
+      for (const bubble of [...activeBulkImportBubbles]) await renderBulkImportUI(bubble, tabId);
+    }
   }
 }
 
-// ---------- Wertschriften bulk transaction import (IBKR / Morgan Stanley At Work) ----------
+// ---------- Wertschriften bulk transaction import (IBKR) ----------
 //
 // Instead of asking the user to install a second Chrome extension, this
 // replicates the same technique natively: once a security is added and its
 // detail page is open with "Zu- oder Abgänge erfassen" enabled, we can parse
-// a broker export ourselves and drive the app's own add-row/set-field API
-// directly (see content/content-script.js) - no manual per-row typing.
+// an IBKR Flex Query export ourselves and drive the app's own add-row/set-
+// field API directly (see content/content-script.js) - no manual per-row
+// typing. Triggered from the securities chat's "Fill it for me" button
+// (see securitiesGuidanceHtml above) rather than a standalone always-visible
+// card, so it renders into the chat bubble that was clicked.
 
-async function refreshBulkImportCard(tabId) {
-  const card = el("bulkImportCard");
+async function startFillItForMe(anchorBubble) {
+  anchorBubble.querySelector(".msg-actions")?.remove();
+  const bubble = appendBubble(securitiesChatLog(), "assistant", `<div class="bubble">Checking the page…</div>`);
+  activeBulkImportBubbles.add(bubble);
+  const tab = await getActiveZhTaxTab();
+  if (!tab) {
+    bubble.innerHTML = `<div class="bubble">Open your ZHprivateTax tab first, then click "Fill it for me" again.</div>`;
+    activeBulkImportBubbles.delete(bubble);
+    return;
+  }
+  await renderBulkImportUI(bubble, tab.id);
+}
+
+async function renderBulkImportUI(bubble, tabId) {
   let state;
   try {
     state = await chrome.tabs.sendMessage(tabId, { type: MSG.SECURITY_DETAIL_STATE });
   } catch {
-    card.classList.add("hidden");
+    bubble.innerHTML = `<div class="bubble">Lost the connection to the ZHprivateTax tab. Navigate back there and
+      click "Fill it for me" again.</div>`;
+    activeBulkImportBubbles.delete(bubble);
     return;
   }
 
   if (!state.onDetailPage) {
-    const flagged = profile.securities.bulkImportBrokers;
-    if (!flagged.length) {
-      card.classList.add("hidden");
-      return;
-    }
-    card.classList.remove("hidden");
-    const brokerNames = flagged.map((b) => b.label).join(", ");
-    card.innerHTML = `
-      <strong>Bulk transaction import available (${escapeHtml(brokerNames)})</strong>
-      <p>Add the security first via <strong>"Wertschrift suchen"</strong> (search by ISIN), then open it.
-      Once you're on its detail page with the additions/disposals table, come back to this panel to
-      bulk-import every buy/sell from your broker export instead of typing each row by hand.</p>
-    `;
+    bubble.innerHTML = `
+      <div class="bubble bulk-import-card">
+        <strong>Bulk import ready</strong>
+        <p>Add the security first via <strong>"Wertschrift suchen"</strong> (search by ISIN), then open it.
+        Once you're on its detail page with the additions/disposals table, come back here to bulk-import every
+        buy/sell from your IBKR export instead of typing each row by hand.</p>
+        <div class="msg-actions"><button type="button" class="small secondary recheck-btn">I've opened it — check again</button></div>
+      </div>`;
+    bubble.querySelector(".recheck-btn")?.addEventListener("click", () => renderBulkImportUI(bubble, tabId));
     return;
   }
 
-  card.classList.remove("hidden");
-  card.innerHTML = `
-    <strong>Bulk import transactions${state.isin ? ` — ${escapeHtml(state.isin)}` : ""}</strong>
-    ${
-      !state.additionsEnabled
-        ? `<p><button id="enableAdditions" class="small">Enable "Zu- oder Abgänge erfassen"</button></p>`
-        : `<div class="bulk-import-row">
-            <label class="file-label">IBKR Flex Query CSV
-              <input type="file" id="ibkrFile" accept=".csv" style="display:none" />
-            </label>
-            <label class="file-label">Morgan Stanley At Work ZIP
-              <input type="file" id="msawFile" accept=".zip" style="display:none" />
-            </label>
-          </div>
-          <div id="importStatus" class="hint"></div>`
-    }
+  // The security's detail page is open, so the enable/upload controls below
+  // are now the actionable next step - stop the passive re-check-on-navigate
+  // behavior above, it's only meant to carry the user to this point.
+  activeBulkImportBubbles.delete(bubble);
+
+  bubble.innerHTML = `
+    <div class="bubble bulk-import-card">
+      <strong>Bulk import transactions${state.isin ? ` — ${escapeHtml(state.isin)}` : ""}</strong>
+      ${
+        !state.additionsEnabled
+          ? `<p><button type="button" id="enableAdditions" class="small">Enable "Zu- oder Abgänge erfassen"</button></p>`
+          : `<div class="bulk-import-row">
+              <label class="file-label">IBKR Flex Query CSV
+                <input type="file" id="ibkrFile" accept=".csv" style="display:none" />
+              </label>
+            </div>
+            <div id="importStatus" class="hint"></div>`
+      }
+    </div>
   `;
 
-  card.querySelector("#enableAdditions")?.addEventListener("click", async () => {
+  bubble.querySelector("#enableAdditions")?.addEventListener("click", async () => {
     await chrome.tabs.sendMessage(tabId, { type: MSG.ENABLE_ADDITIONS_TOGGLE });
-    await refreshBulkImportCard(tabId);
+    await renderBulkImportUI(bubble, tabId);
   });
-  card.querySelector("#ibkrFile")?.addEventListener("change", async (e) => {
+  bubble.querySelector("#ibkrFile")?.addEventListener("change", async (e) => {
     const file = e.target.files[0];
-    if (file) await runBulkImport(tabId, "ibkr", file);
-    e.target.value = "";
-  });
-  card.querySelector("#msawFile")?.addEventListener("change", async (e) => {
-    const file = e.target.files[0];
-    if (file) await runBulkImport(tabId, "morganStanleyAtWork", file);
+    if (file) await runBulkImport(bubble, tabId, file);
     e.target.value = "";
   });
 }
 
-async function runBulkImport(tabId, brokerId, file) {
-  const statusEl = el("bulkImportCard").querySelector("#importStatus");
+async function runBulkImport(container, tabId, file) {
+  const statusEl = container.querySelector("#importStatus");
   if (!statusEl) return;
   statusEl.textContent = "Parsing file…";
 
   let transactions;
   try {
-    if (brokerId === "ibkr") {
-      transactions = parseIbkrCsv(await file.text());
-    } else {
-      const files = await unzip(await file.arrayBuffer());
-      transactions = parseMsawFiles(files);
-    }
+    transactions = parseIbkrCsv(await file.text());
   } catch (err) {
     statusEl.textContent = `Couldn't read that file: ${err.message}`;
     return;
@@ -520,7 +639,7 @@ async function runBulkImport(tabId, brokerId, file) {
     const result = await chrome.tabs.sendMessage(tabId, {
       type: MSG.IMPORT_TRANSACTIONS,
       transactions,
-      filterByIsin: brokerId === "ibkr",
+      filterByIsin: true,
     });
     if (!result.ok) {
       statusEl.textContent = `Import failed: ${result.error}`;
